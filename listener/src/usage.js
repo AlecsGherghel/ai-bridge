@@ -36,17 +36,23 @@ export function summarize(records, day) {
   return byBot;
 }
 
-export function formatSummary(byBot, day) {
-  const bots = Object.keys(byBot).sort();
-  if (!bots.length) return `No bot calls on ${day}.`;
+export const USD_NOTE = 'The USD value is an estimate at API prices. Codex reports no cost.';
+
+export function summaryRows(byBot) {
   const n = (value) => value.toLocaleString('en-US');
   const header = ['bot', 'calls', 'input', 'cached', 'output', 'est. USD', 'seconds'];
-  const rows = bots.map((bot) => {
+  const rows = Object.keys(byBot).sort().map((bot) => {
     const r = byBot[bot];
     return [bot, n(r.calls), n(r.input), n(r.cached), n(r.output), r.costUsd ? r.costUsd.toFixed(2) : '-', n(r.seconds)];
   });
+  return { header, rows };
+}
+
+export function formatSummary(byBot, day) {
+  if (!Object.keys(byBot).length) return `No bot calls on ${day}.`;
+  const { header, rows } = summaryRows(byBot);
   const widths = header.map((h, i) => Math.max(h.length, ...rows.map((row) => row[i].length)));
   const line = (cells) => cells.map((cell, i) => (i ? cell.padStart(widths[i]) : cell.padEnd(widths[i]))).join('  ');
   return [`Token use on ${day}`, '```', line(header), ...rows.map(line), '```',
-    'The USD value is an estimate at API prices. Codex reports no cost.'].join('\n');
+    USD_NOTE].join('\n');
 }

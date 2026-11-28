@@ -65,8 +65,14 @@ Shared workspace that lets my AI assistants (Claude Code, OpenAI Codex, Grok Bui
 6. Run `npm test` for the unit tests.
 
 ## Reply format
-A bot posts its reply as a Block Kit `markdown` block, so Slack renders standard Markdown. A `context` footer shows the project, the run time, the tokens and whether the session resumed. The `text` field keeps the plain mrkdwn reply for notifications and for the prompts.
-While a bot runs, it posts a `<bot> is working…` line. The listener deletes that line, then posts the reply as a new message.
+Every Slack message goes through one send path: a builder in `listener/src/blocks.js` makes `{ text, blocks }`, and `send` in `app.js` is the only `chat.postMessage` call. A test enforces this.
+- Reply: a Block Kit `markdown` block, so Slack renders standard Markdown, and a `context` footer with the project, the run time, the tokens and whether the session resumed. The `text` field keeps the plain mrkdwn reply for notifications and for the prompts.
+- Notice (`Which project?`, hop cap, transcript saved): one `section` block.
+- Error: a `section` block with `*Run failed*` on the first line and the reason below it.
+- Usage: a Markdown table in a `markdown` block, with a `context` note on the USD estimate.
+- Working: while a bot runs, it posts a `<bot> is working…` line. The listener deletes that line, then posts the reply as a new message.
+
+The first prompt of each session holds a short Slack format guide. The bot writes standard Markdown, answers in the first line, and keeps the reply short. A resumed session already holds the guide.
 
 ## Token use
 - The listener writes one line for each bot call to `usage.jsonl`. Git ignores the file.

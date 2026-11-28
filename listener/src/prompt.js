@@ -3,6 +3,17 @@ import { MENTION } from './mentions.js';
 // The owner's global agent rules ask for an `ASK:` first line in terminal replies. A Slack reader does not need it.
 export const NO_ASK_LINE = 'Do not start the reply with an `ASK:` line. That rule is for terminal replies, not for Slack.';
 
+const FORMAT_GUIDE = [
+  'Reply with the message text only, in standard Markdown. Slack renders it.',
+  'Put the answer in the first line.',
+  'Keep it short: one to three short paragraphs. Put a blank line between two thoughts.',
+  'Use a list for three or more items.',
+  'Use **bold** for key names, dates and action items.',
+  'Put code in a fenced block with its language.',
+  'Use one table at most, and only for small data.',
+  'Do not use HTML, images or Slack `*bold*` syntax.',
+];
+
 export function formatThread(messages, bots) {
   const botByUserId = Object.fromEntries(Object.entries(bots).map(([name, id]) => [id, name]));
   const named = (text) => text.replace(MENTION, (tag, id) => (botByUserId[id] ? `@${botByUserId[id]}` : tag));
@@ -28,7 +39,7 @@ export function buildPrompt({ bot, bots, project, messages, access, resumed = fa
     'To mention another assistant, write its tag:',
     ...others,
     'Mention another assistant only when you need its input. Never write your own tag.',
-    'Reply with the message text only. Keep it short. Use Markdown.',
+    ...FORMAT_GUIDE,
     NO_ASK_LINE,
     '',
     'Thread:',

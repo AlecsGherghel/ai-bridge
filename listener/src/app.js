@@ -3,17 +3,16 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bolt from '@slack/bolt';
-import { footerText, isWorkingLine, replyBlocks, workingBlocks, workingText } from './blocks.js';
+import { errorMessage, footerText, isWorkingLine, noticeMessage, replyMessage, usageMessage, workingMessage } from './blocks.js';
 import { missingSession, runBot } from './cli.js';
 import { HOP_CAP, ROUTER_TIMEOUT_MS, loadConfig } from './config.js';
 import { hopForReply } from './hops.js';
 import { loadProjects, projectForThread } from './projects.js';
 import { buildSummaryPrompt } from './prompt.js';
 import { createQueue } from './queue.js';
-import { cutReply, toMrkdwn } from './reply.js';
 import { buildRouterPrompt, fallbackBot, parseRoute } from './router.js';
 import { loadSessions, replyRuns, saveSessions } from './sessions.js';
-import { appendUsage, formatSummary, localDay, readUsage, summarize } from './usage.js';
+import { appendUsage, localDay, readUsage, summarize } from './usage.js';
 import { alreadyRead, routeMessage } from './route.js';
 
 const { App, webApi } = bolt;
@@ -68,8 +67,8 @@ async function fetchThread(threadTs) {
   return messages.filter((m) => !isWorkingLine(m));
 }
 
-function poster(bot, threadTs) {
-  return (text, blocks) => clients[bot].chat.postMessage({ channel: channelId, thread_ts: threadTs, text, blocks });
+function send(bot, threadTs, { text, blocks }) {
+  return clients[bot].chat.postMessage({ channel: channelId, thread_ts: threadTs, text, blocks });
 }
 
 function whichProject() {
@@ -92,7 +91,6 @@ async function runReply(bot, threadTs, project, messages, stored) {
 }
 
 async function replyJob(bot, threadTs, triggerTs) {
-  const post = poster(bot, threadTs);
   const sessionKey = `${threadTs}:${bot}`;
   const stored = sessions.get(sessionKey);
   // A reply that this bot wrote after it read the trigger message already answers it.
@@ -106,17 +104,17 @@ async function replyJob(bot, threadTs, triggerTs) {
     const seen = messages.at(-1)?.ts ?? triggerTs;
     const hops = hopForReply(messages, botUserIds);
     if (hops > HOP_CAP) {
-      if (hops === HOP_CAP + 1) await post(`Hop cap reached (${HOP_CAP}). Reply to continue.`);
+      if (hops === HOP_CAP + 1) await send(bot, threadTs, noticeMessage(`Hop cap reached (${HOP_CAP}). Reply to continue.`));
       console.log(`${bot} stop thread=${threadTs}: hop cap`);
       return;
     }
     const project = projectForThread(messages, botUserIds, projects, aliases);
     if (!project) {
-      await post(whichProject());
+      await send(bot, threadTs, noticeMessage(whichProject()));
       return;
     }
     console.log(`${bot} start thread=${threadTs} project=${project.name} hop=${hops}`);
-    const working = await post(workingText(bot), workingBlocks(bot)).catch((err) => {
+    const working = await send(bot, threadTs, workingMessage(bot)).catch((err) => {
       console.error(`${bot} could not post the working line: ${err.message}`);
     });
     let run;
@@ -132,16 +130,16 @@ async function replyJob(bot, threadTs, triggerTs) {
     const { text, usage, sessionId, resumed } = run;
     const seconds = Math.round((Date.now() - started) / 1000);
     await recordUsage({ bot, project: project.name, thread: threadTs, hop: hops, seconds }, usage);
-    const reply = cutReply(toMrkdwn(text));
-    await post(reply, replyBlocks(cutReply(text), footerText({ project: project.name, seconds, usage, resumed })));
+    const message = replyMessage({ markdown: text, footer: footerText({ project: project.name, seconds, usage, resumed }) });
+    await send(bot, threadTs, message);
     // Set only after the post: a run that fails has answered nothing.
     sessions.set(sessionKey, { sessionId, seenTs: seen, project: project.name });
     // One writer at a time: two threads that save at once must not reorder their renames.
     await enqueue(sessionsFile, () => saveSessions(sessionsFile, sessions)).catch((err) => console.error(err));
-    console.log(`${bot} posted thread=${threadTs} chars=${reply.length} seconds=${seconds} tokens=${usage ? usage.input + usage.cached + usage.output : '?'}`);
+    console.log(`${bot} posted thread=${threadTs} chars=${message.text.length} seconds=${seconds} tokens=${usage ? usage.input + usage.cached + usage.output : '?'}`);
   } catch (err) {
     console.error(err);
-    await post(`Run failed: ${err.message}`);
+    await send(bot, threadTs, errorMessage(err.message));
   }
 }
 
@@ -173,7 +171,7 @@ async function orchestrateJob(threadTs, ts) {
     const messages = await fetchThread(threadTs);
     // Ask before the router runs: without a project no bot can reply, so the router call would be wasted.
     if (!projectForThread(messages, botUserIds, projects, aliases)) {
-      await poster('claude', threadTs)(whichProject());
+      await send('claude', threadTs, noticeMessage(whichProject()));
       return;
     }
     const { picked, source } = await pickBots(threadTs, messages);
@@ -185,7 +183,6 @@ async function orchestrateJob(threadTs, ts) {
 }
 
 async function transcriptJob(threadTs) {
-  const post = poster('claude', threadTs);
   try {
     const messages = await fetchThread(threadTs);
     const started = Date.now();
@@ -199,10 +196,10 @@ async function transcriptJob(threadTs) {
     const path = join('transcripts', `${new Date().toISOString().slice(0, 10)}-${threadTs}.md`);
     await mkdir(join(repoRoot, 'transcripts'), { recursive: true });
     await writeFile(join(repoRoot, path), `${summary}\n`);
-    await post(`Transcript saved: ${path}`);
+    await send('claude', threadTs, noticeMessage(`Transcript saved: ${path}`));
   } catch (err) {
     console.error(err);
-    await post(`Run failed: ${err.message}`);
+    await send('claude', threadTs, errorMessage(err.message));
   }
 }
 
@@ -216,8 +213,8 @@ app.event('message', async ({ event }) => {
   const { threadTs, ts, close, usage, orchestrate, bots: mentioned } = route;
   if (usage) {
     const day = localDay();
-    const summary = formatSummary(summarize(await readUsage(usageFile), day), day);
-    await poster('claude', threadTs)(summary).catch((err) => console.error(err));
+    const message = usageMessage(summarize(await readUsage(usageFile), day), day);
+    await send('claude', threadTs, message).catch((err) => console.error(err));
     return;
   }
   if (close) {
