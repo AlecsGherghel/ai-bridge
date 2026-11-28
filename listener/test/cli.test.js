@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildCommand, parseOutput, parseUsage, runFailure, runCommand } from '../src/cli.js';
+import {
+  buildCommand, codexSessionId, missingSession, parseOutput, parseUsage, runFailure, runCommand, sessionFor,
+} from '../src/cli.js';
 
 const opts = { prompt: 'say hi; rm -rf /', cwd: '/p/root', outFile: '/tmp/x/reply.md' };
 
@@ -29,6 +31,53 @@ test('grok command in both access levels', () => {
     { cmd: 'grok', args: [...base, '--permission-mode', 'plan'], cwd: '/p/root' });
   assert.deepEqual(buildCommand('grok', { ...opts, access: 'full' }),
     { cmd: 'grok', args: [...base, '--always-approve'], cwd: '/p/root' });
+});
+
+const id = '0199a213-81c0-7800-8aa1-bbab2a035a53';
+
+test('claude takes a model and the session flags', () => {
+  const { args } = buildCommand('claude', { ...opts, access: 'read-only', model: 'haiku' });
+  assert.equal(args[args.indexOf('--model') + 1], 'haiku');
+  assert.ok(!args.includes('--session-id') && !args.includes('--resume'));
+  const fresh = buildCommand('claude', { ...opts, access: 'read-only', session: { id, resume: false } }).args;
+  assert.deepEqual(fresh.slice(-2), ['--session-id', id]);
+  const resumed = buildCommand('claude', { ...opts, access: 'read-only', session: { id, resume: true } }).args;
+  assert.deepEqual(resumed.slice(-2), ['--resume', id]);
+});
+
+test('grok takes the session flags', () => {
+  const fresh = buildCommand('grok', { ...opts, access: 'read-only', session: { id, resume: false } }).args;
+  assert.deepEqual(fresh.slice(-2), ['-s', id]);
+  const resumed = buildCommand('grok', { ...opts, access: 'full', session: { id, resume: true } }).args;
+  assert.deepEqual(resumed.slice(-3), ['--always-approve', '-r', id]);
+});
+
+test('codex resume keeps the sandbox through a config override', () => {
+  const args = (sandbox) => ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`,
+    '-o', '/tmp/x/reply.md', id, opts.prompt];
+  assert.deepEqual(buildCommand('codex', { ...opts, access: 'read-only', session: { id, resume: true } }),
+    { cmd: 'codex', args: args('read-only'), cwd: '/p/root' });
+  assert.deepEqual(buildCommand('codex', { ...opts, access: 'full', session: { id, resume: true } }),
+    { cmd: 'codex', args: args('workspace-write'), cwd: '/p/root' });
+});
+
+test('a session id that is not a UUID never reaches a CLI', () => {
+  for (const bad of ['--help', `${id}; id`, '', undefined]) {
+    for (const bot of ['claude', 'codex', 'grok']) {
+      assert.throws(() => buildCommand(bot, { ...opts, access: 'read-only', session: { id: bad, resume: true } }),
+        /Bad session id/);
+    }
+  }
+});
+
+test('codexSessionId reads a UUID thread_id from the thread.started line only', () => {
+  const started = (threadId) => [JSON.stringify({ type: 'thread.started', thread_id: threadId }),
+    JSON.stringify({ type: 'turn.completed', usage: {} })].join('\n');
+  assert.equal(codexSessionId(started(id)), id);
+  assert.equal(codexSessionId(started('--last')), null);
+  assert.equal(codexSessionId(started(42)), null);
+  assert.equal(codexSessionId('{"type":"thread.started", broken'), null);
+  assert.equal(codexSessionId(JSON.stringify({ type: 'turn.completed', thread_id: id })), null);
 });
 
 test('parseOutput reads each bot format and trims', () => {
@@ -60,6 +109,7 @@ test('runFailure reports a timeout, cuts long text and keeps the cause', () => {
   const failure = runFailure(killed, true);
   assert.equal(failure.message, 'timed out after 5 minutes');
   assert.equal(failure.cause, killed);
+  assert.equal(runFailure(killed, true, 60000).message, 'timed out after 1 minute');
   assert.equal(runFailure(Object.assign(new Error('x'), { stderr: 'e'.repeat(500) })).message.length, 300);
 });
 
@@ -95,4 +145,27 @@ test('parseUsage gives the same shape for the three CLIs', () => {
 test('parseUsage gives null for output without usage data', () => {
   assert.equal(parseUsage('claude', 'not json'), null);
   assert.equal(parseUsage('grok', JSON.stringify({ text: 'ok' })), null);
+});
+
+test('sessionFor gives no session, the stored id, or a new id where the CLI takes one', () => {
+  const newId = () => 'new-id';
+  for (const bot of ['claude', 'codex', 'grok']) {
+    assert.equal(sessionFor(bot, undefined, newId), undefined);
+    assert.deepEqual(sessionFor(bot, { id, resume: true }, newId), { id, resume: true });
+  }
+  assert.deepEqual(sessionFor('claude', { resume: false }, newId), { id: 'new-id', resume: false });
+  assert.deepEqual(sessionFor('grok', { resume: false }, newId), { id: 'new-id', resume: false });
+  assert.equal(sessionFor('codex', { resume: false }, newId), undefined);
+});
+
+test('missingSession matches the missing-session text of each CLI only', () => {
+  const failed = (stderr, stdout = '') => runFailure(Object.assign(new Error('Command failed'), { stderr, stdout }));
+  assert.ok(missingSession(failed(`No conversation found with session ID: ${id}`)));
+  assert.ok(missingSession(failed(`Error: thread/resume failed: no rollout found for thread id ${id}`)));
+  assert.ok(missingSession(failed('', `Session "${id}" not found locally. No saved copy of session ${id} was found remotely`)));
+  const longGrok = `Session "${id}" not found locally. ${'x'.repeat(400)} No saved copy of session ${id} was found remotely`;
+  assert.ok(missingSession(failed(longGrok)), 'a match past the 300-character cut still counts');
+  assert.ok(!missingSession(failed('You have hit your usage limit')));
+  assert.ok(!missingSession(runFailure(new Error('x'), true)));
+  assert.ok(!missingSession(new Error('spawn codex ENOENT')));
 });

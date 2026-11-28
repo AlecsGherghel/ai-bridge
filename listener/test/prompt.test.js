@@ -26,6 +26,17 @@ test('full access drops the read-only line', () => {
   assert.ok(!prompt.includes('Do not change files.'));
 });
 
+test('a resumed prompt holds the access line, one header and the new messages only', () => {
+  const prompt = buildPrompt({ bot: 'codex', bots, project: { name: 'p', root: '/r' }, messages, access: 'read-only',
+    resumed: true });
+  assert.equal(prompt, [
+    'Access: read-only. Do not change files.',
+    'New messages in the thread since your last reply:',
+    'owner: hi @codex',
+    'codex: hello',
+  ].join('\n'));
+});
+
 test('buildSummaryPrompt asks for the three sections', () => {
   const prompt = buildSummaryPrompt(messages, bots);
   assert.match(prompt, /Topic, Decisions, Open points/);

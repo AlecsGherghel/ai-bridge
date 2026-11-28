@@ -1,6 +1,6 @@
 # ai-bridge
 
-Shared workspace that lets my AI assistants (Claude Code, OpenAI Codex, Grok Build) work together, with me coordinating them through @mentions.
+Shared workspace that lets my AI assistants (Claude Code, OpenAI Codex, Grok Build) work together, with me coordinating them through @mentions or a router.
 
 ## Goals
 - **Handoffs:** pass tasks between assistants.
@@ -25,8 +25,27 @@ Shared workspace that lets my AI assistants (Claude Code, OpenAI Codex, Grok Bui
   - `@Codex` runs `codex exec` (signed in with my ChatGPT account) and replies as Codex.
   - `@Grok` runs `grok -p` (Grok Build CLI, signed in with my SuperGrok account) and replies as Grok.
 
+## Router
+- An owner message with no bot mention goes to the router. `close` and `usage` do not.
+- The router is one short `claude -p --model haiku` call. It reads the thread and picks claude, codex, grok, or none.
+- The router does not post its choice. The listener log has one `route` line for each choice.
+- When the router fails or gives no valid name, the bot that replied last runs. With no bot reply, claude runs.
+- When the thread names no project, Claude asks which project. The router does not run.
+- A bot message never goes to the router. A mention still goes direct to the bot.
+
+## Thread sessions
+- Each bot keeps one CLI session for each thread. `sessions.json` at the repo root holds them. Git ignores the file.
+- The first run of a bot in a thread gets the full prompt with the last 30 messages.
+- A later run resumes the session. It gets only the messages since its last reply.
+- A change of project starts a new session.
+- When the CLI no longer holds the session, the bot runs once more in a new session with the full prompt.
+- Any other resume failure, such as a timeout or a usage limit, posts the failure and does not run again.
+- A resumed `codex exec resume` run keeps its sandbox through `-c sandbox_mode=...`. A read-only resume cannot write files (checked 2026-11-29).
+- Delete `sessions.json` to start all threads fresh.
+
 ## Guardrails
-- A bot replies only when it is mentioned. Bots can mention each other, up to 4 hops in a thread.
+- A bot replies when a message mentions it, or when the router picks it for an owner message.
+- Bots can mention each other, up to 4 hops in a thread.
 - A hop is a bot reply that a bot message started. A human message resets the count.
 - One thread holds one discussion.
 - When a CLI hits its usage limit, the bot posts a clear reply in the thread.

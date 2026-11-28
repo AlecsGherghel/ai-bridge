@@ -9,19 +9,24 @@ export function routeMessage(event, { channelId, botUserIds, botsByUserId, userI
 
   const threadTs = event.thread_ts ?? event.ts;
   const text = event.text ?? '';
+  const command = text.trim().toLowerCase();
   const inThread = Boolean(event.thread_ts) && event.thread_ts !== event.ts;
+  const fromBot = isBotMessage(event, botUserIds);
 
-  if (inThread && !isBotMessage(event, botUserIds) && text.trim().toLowerCase() === 'close') {
+  if (inThread && !fromBot && command === 'close') {
     return { threadTs, ts: event.ts, close: true, bots: [] };
   }
 
-  if (!isBotMessage(event, botUserIds) && text.trim().toLowerCase() === 'usage') {
+  if (!fromBot && command === 'usage') {
     return { threadTs, ts: event.ts, close: false, usage: true, bots: [] };
   }
 
   const author = event.user ?? userIdByBotId[event.bot_id];
   const bots = mentionedBots(text, botsByUserId, author);
-  return bots.length ? { threadTs, ts: event.ts, close: false, bots } : null;
+  if (bots.length) return { threadTs, ts: event.ts, close: false, bots };
+  // A bot message never goes to the router, so bots cannot start runs without a mention.
+  if (fromBot || command === 'close') return null;
+  return { threadTs, ts: event.ts, close: false, orchestrate: true, bots: [] };
 }
 
 export function alreadyRead(triggerTs, lastSeenTs) {

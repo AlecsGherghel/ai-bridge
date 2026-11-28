@@ -3,13 +3,15 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bolt from '@slack/bolt';
-import { runBot } from './cli.js';
-import { HOP_CAP, THREAD_LIMIT, loadConfig } from './config.js';
+import { missingSession, runBot } from './cli.js';
+import { HOP_CAP, ROUTER_TIMEOUT_MS, loadConfig } from './config.js';
 import { hopForReply } from './hops.js';
 import { loadProjects, projectForThread } from './projects.js';
-import { buildPrompt, buildSummaryPrompt } from './prompt.js';
+import { buildSummaryPrompt } from './prompt.js';
 import { createQueue } from './queue.js';
 import { cutReply, toMrkdwn } from './reply.js';
+import { buildRouterPrompt, fallbackBot, parseRoute } from './router.js';
+import { loadSessions, replyRuns, saveSessions } from './sessions.js';
 import { appendUsage, formatSummary, localDay, readUsage, summarize } from './usage.js';
 import { alreadyRead, routeMessage } from './route.js';
 
@@ -49,8 +51,9 @@ for (const [name, client] of Object.entries(clients)) {
 }
 const botUserIds = Object.values(bots);
 const { enqueue } = createQueue();
-// Latest thread message that each bot saw at the start of its last run, by `thread:bot`. In memory only.
-const lastSeen = new Map();
+// By `thread:bot`: the CLI session, its project, and the latest thread message the bot saw at the start of its last run.
+const sessionsFile = join(repoRoot, 'sessions.json');
+const sessions = await loadSessions(sessionsFile);
 const usageFile = join(repoRoot, 'usage.jsonl');
 
 async function recordUsage(record, usage) {
@@ -68,11 +71,31 @@ function poster(bot, threadTs) {
   return (text) => clients[bot].chat.postMessage({ channel: channelId, thread_ts: threadTs, text });
 }
 
+function whichProject() {
+  return `Which project? Name one of: ${projects.map((p) => p.name).join(', ')}.`;
+}
+
+async function runReply(bot, threadTs, project, messages, stored) {
+  const base = { cwd: project.root, access };
+  const { resumed, fresh } = replyRuns({ bot, bots, project, messages, stored, access });
+  if (resumed) {
+    try {
+      return await runBot(bot, { ...base, ...resumed });
+    } catch (err) {
+      // A timeout, a usage limit or a crash would fail again, and with full access repeat its side effects.
+      if (!missingSession(err)) throw err;
+      console.log(`${bot} session missing thread=${threadTs}: ${err.message}. Starting a new session.`);
+    }
+  }
+  return runBot(bot, { ...base, ...fresh });
+}
+
 async function replyJob(bot, threadTs, triggerTs) {
   const post = poster(bot, threadTs);
-  const seenKey = `${threadTs}:${bot}`;
+  const sessionKey = `${threadTs}:${bot}`;
+  const stored = sessions.get(sessionKey);
   // A reply that this bot wrote after it read the trigger message already answers it.
-  if (alreadyRead(triggerTs, lastSeen.get(seenKey))) {
+  if (alreadyRead(triggerTs, stored?.seenTs)) {
     console.log(`${bot} skip thread=${threadTs}: its last run already read message ${triggerTs}`);
     return;
   }
@@ -88,22 +111,62 @@ async function replyJob(bot, threadTs, triggerTs) {
     }
     const project = projectForThread(messages, botUserIds, projects, aliases);
     if (!project) {
-      await post(`Which project? Name one of: ${projects.map((p) => p.name).join(', ')}.`);
+      await post(whichProject());
       return;
     }
-    const prompt = buildPrompt({ bot, bots, project, messages: messages.slice(-THREAD_LIMIT), access });
     console.log(`${bot} start thread=${threadTs} project=${project.name} hop=${hops}`);
-    const { text, usage } = await runBot(bot, { prompt, cwd: project.root, access });
+    const { text, usage, sessionId } = await runReply(bot, threadTs, project, messages, stored);
     const seconds = Math.round((Date.now() - started) / 1000);
     await recordUsage({ bot, project: project.name, thread: threadTs, hop: hops, seconds }, usage);
     const reply = cutReply(toMrkdwn(text));
     await post(reply);
     // Set only after the post: a run that fails has answered nothing.
-    lastSeen.set(seenKey, seen);
+    sessions.set(sessionKey, { sessionId, seenTs: seen, project: project.name });
+    // One writer at a time: two threads that save at once must not reorder their renames.
+    await enqueue(sessionsFile, () => saveSessions(sessionsFile, sessions)).catch((err) => console.error(err));
     console.log(`${bot} posted thread=${threadTs} chars=${reply.length} seconds=${seconds} tokens=${usage ? usage.input + usage.cached + usage.output : '?'}`);
   } catch (err) {
     console.error(err);
     await post(`Run failed: ${err.message}`);
+  }
+}
+
+async function pickBots(threadTs, messages) {
+  const started = Date.now();
+  let reason;
+  try {
+    const { text, usage } = await runBot('claude', {
+      prompt: buildRouterPrompt({ messages, bots }),
+      cwd: repoRoot,
+      access: 'read-only',
+      model: 'haiku',
+      timeoutMs: ROUTER_TIMEOUT_MS,
+    });
+    const seconds = Math.round((Date.now() - started) / 1000);
+    await recordUsage({ bot: 'claude', project: 'router', thread: threadTs, hop: 0, seconds }, usage);
+    const picked = parseRoute(text);
+    if (picked) return { picked, source: 'router' };
+    reason = `no valid bot name in ${JSON.stringify(text.slice(0, 100))}`;
+  } catch (err) {
+    reason = err.message;
+  }
+  console.log(`route fallback thread=${threadTs}: ${reason}`);
+  return { picked: [fallbackBot(messages, botsByUserId)], source: 'fallback' };
+}
+
+async function orchestrateJob(threadTs, ts) {
+  try {
+    const messages = await fetchThread(threadTs);
+    // Ask before the router runs: without a project no bot can reply, so the router call would be wasted.
+    if (!projectForThread(messages, botUserIds, projects, aliases)) {
+      await poster('claude', threadTs)(whichProject());
+      return;
+    }
+    const { picked, source } = await pickBots(threadTs, messages);
+    console.log(`route thread=${threadTs} bots=${picked.join(',') || 'none'} source=${source}`);
+    for (const bot of picked) await replyJob(bot, threadTs, ts);
+  } catch (err) {
+    console.error(err);
   }
 }
 
@@ -136,7 +199,7 @@ function schedule(threadTs, job) {
 app.event('message', async ({ event }) => {
   const route = routeMessage(event, { channelId, botUserIds, botsByUserId, userIdByBotId });
   if (!route) return;
-  const { threadTs, ts, close, usage, bots: mentioned } = route;
+  const { threadTs, ts, close, usage, orchestrate, bots: mentioned } = route;
   if (usage) {
     const day = localDay();
     const summary = formatSummary(summarize(await readUsage(usageFile), day), day);
@@ -145,6 +208,10 @@ app.event('message', async ({ event }) => {
   }
   if (close) {
     schedule(threadTs, () => transcriptJob(threadTs));
+    return;
+  }
+  if (orchestrate) {
+    schedule(threadTs, () => orchestrateJob(threadTs, ts));
     return;
   }
   for (const bot of mentioned) {

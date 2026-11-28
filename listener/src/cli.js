@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,24 +8,39 @@ import { RUN_TIMEOUT_MS } from './config.js';
 
 const execFileAsync = promisify(execFile);
 const API_KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function buildCommand(bot, { prompt, cwd, access, outFile }) {
+function sessionArgs(session, newFlag, resumeFlag) {
+  if (!session) return [];
+  return [session.resume ? resumeFlag : newFlag, session.id];
+}
+
+export function buildCommand(bot, { prompt, cwd, access, outFile, model = 'sonnet', session }) {
   const full = access === 'full';
+  // The id is a CLI argument and comes from a file on disk. Only a UUID can reach the CLI.
+  if (session && !UUID.test(session.id ?? '')) throw new Error(`Bad session id: ${session.id}`);
   if (bot === 'claude') {
-    const args = ['-p', prompt, '--output-format', 'json', '--model', 'sonnet', '--strict-mcp-config',
-      '--disable-slash-commands', '--permission-mode', full ? 'bypassPermissions' : 'plan'];
+    const args = ['-p', prompt, '--output-format', 'json', '--model', model, '--strict-mcp-config',
+      '--disable-slash-commands', '--permission-mode', full ? 'bypassPermissions' : 'plan',
+      ...sessionArgs(session, '--session-id', '--resume')];
     // The owner's zsh function `claude` picks CLAUDE_CONFIG_DIR from the folder. execFile('claude') would skip it.
     // The script text is constant; Slack text reaches zsh only as positional arguments.
     return { cmd: 'zsh', args: ['-ic', 'claude "$@"', 'zsh', ...args], cwd };
   }
   if (bot === 'codex') {
-    const args = ['exec', '--json', '--sandbox', full ? 'workspace-write' : 'read-only', '-C', cwd,
-      '--skip-git-repo-check', '-o', outFile, prompt];
+    const sandbox = full ? 'workspace-write' : 'read-only';
+    if (session?.resume) {
+      // `codex exec resume` has no --sandbox and no -C. The config override keeps the sandbox; the child cwd gives the folder.
+      const args = ['exec', 'resume', '--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`,
+        '-o', outFile, session.id, prompt];
+      return { cmd: 'codex', args, cwd };
+    }
+    const args = ['exec', '--json', '--sandbox', sandbox, '-C', cwd, '--skip-git-repo-check', '-o', outFile, prompt];
     return { cmd: 'codex', args, cwd };
   }
   if (bot === 'grok') {
     const args = ['-p', prompt, '--cwd', cwd, '--output-format', 'json', '--max-turns', '10',
-      ...(full ? ['--always-approve'] : ['--permission-mode', 'plan'])];
+      ...(full ? ['--always-approve'] : ['--permission-mode', 'plan']), ...sessionArgs(session, '-s', '-r')];
     return { cmd: 'grok', args, cwd };
   }
   throw new Error(`Unknown bot: ${bot}`);
@@ -44,6 +60,19 @@ export function parseOutput(bot, stdout, outFileContent) {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!text) throw new Error(`${bot} returned an empty reply`);
   return text;
+}
+
+export function codexSessionId(stdout) {
+  for (const line of stdout.split('\n')) {
+    if (!line.includes('"thread.started"')) continue;
+    try {
+      const id = JSON.parse(line).thread_id;
+      return typeof id === 'string' && UUID.test(id) ? id : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
 }
 
 function codexUsage(stdout) {
@@ -74,9 +103,10 @@ export function parseUsage(bot, stdout) {
   }
 }
 
-export function runFailure(err, timedOut) {
+export function runFailure(err, timedOut, timeoutMs = RUN_TIMEOUT_MS) {
+  const minutes = timeoutMs / 60000;
   const reason = timedOut
-    ? `timed out after ${RUN_TIMEOUT_MS / 60000} minutes`
+    ? `timed out after ${minutes} minute${minutes === 1 ? '' : 's'}`
     : (err.stderr?.trim() || err.stdout?.trim() || err.message).slice(0, 300);
   return new Error(reason, { cause: err });
 }
@@ -107,20 +137,43 @@ export async function runCommand(cmd, args, { cwd, timeoutMs = RUN_TIMEOUT_MS })
     const { stdout } = await run;
     return stdout;
   } catch (err) {
-    throw runFailure(err, timedOut);
+    throw runFailure(err, timedOut, timeoutMs);
   } finally {
     clearTimeout(timer);
   }
 }
 
-export async function runBot(bot, { prompt, cwd, access }) {
+export function sessionFor(bot, session, newId = randomUUID) {
+  if (!session) return undefined;
+  if (session.resume) return { id: session.id, resume: true };
+  // A new codex session gets its id from codex. Its output gives the id.
+  if (bot === 'codex') return undefined;
+  return { id: newId(), resume: false };
+}
+
+// The texts each CLI gives for a resume of a session it does not hold, measured on 2026-11-29.
+const MISSING_SESSION = [
+  /No conversation found with session ID/,
+  /no rollout found for thread id/,
+  /No saved copy of session/,
+];
+
+// runFailure keeps only 300 characters, so read the full output of the cause too.
+export function missingSession(err) {
+  const text = [err?.message, err?.cause?.stderr, err?.cause?.stdout].filter(Boolean).join('\n');
+  return MISSING_SESSION.some((re) => re.test(text));
+}
+
+export async function runBot(bot, { prompt, cwd, access, model, timeoutMs, session }) {
   const dir = bot === 'codex' ? await mkdtemp(join(tmpdir(), 'ai-bridge-')) : null;
   const outFile = dir && join(dir, 'reply.md');
+  const sessionArg = sessionFor(bot, session);
   try {
-    const { cmd, args } = buildCommand(bot, { prompt, cwd, access, outFile });
-    const stdout = await runCommand(cmd, args, { cwd });
+    const { cmd, args } = buildCommand(bot, { prompt, cwd, access, outFile, model, session: sessionArg });
+    const stdout = await runCommand(cmd, args, { cwd, timeoutMs });
     const outFileContent = outFile ? await readFile(outFile, 'utf8').catch(() => '') : '';
-    return { text: parseOutput(bot, stdout, outFileContent), usage: parseUsage(bot, stdout) };
+    const sessionId = session ? sessionArg?.id ?? codexSessionId(stdout) : null;
+    return { text: parseOutput(bot, stdout, outFileContent), usage: parseUsage(bot, stdout), sessionId };
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true });
   }

@@ -1,6 +1,7 @@
 export const HOP_CAP = 4;
 export const THREAD_LIMIT = 30;
 export const RUN_TIMEOUT_MS = 300000;
+export const ROUTER_TIMEOUT_MS = 60000;
 export const REPLY_LIMIT = 3900;
 
 const REQUIRED = ['SLACK_APP_TOKEN', 'CLAUDE_BOT_TOKEN', 'CODEX_BOT_TOKEN', 'GROK_BOT_TOKEN', 'SLACK_CHANNEL_ID'];

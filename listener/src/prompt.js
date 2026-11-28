@@ -1,20 +1,24 @@
 import { MENTION } from './mentions.js';
 
 // The owner's global agent rules ask for an `ASK:` first line in terminal replies. A Slack reader does not need it.
-const NO_ASK_LINE = 'Do not start the reply with an `ASK:` line. That rule is for terminal replies, not for Slack.';
+export const NO_ASK_LINE = 'Do not start the reply with an `ASK:` line. That rule is for terminal replies, not for Slack.';
 
-function formatThread(messages, bots) {
+export function formatThread(messages, bots) {
   const botByUserId = Object.fromEntries(Object.entries(bots).map(([name, id]) => [id, name]));
   const named = (text) => text.replace(MENTION, (tag, id) => (botByUserId[id] ? `@${botByUserId[id]}` : tag));
   return messages.map((m) => `${botByUserId[m.user] ?? (m.bot_id ? 'bot' : 'owner')}: ${named(m.text ?? '')}`);
 }
 
-export function buildPrompt({ bot, bots, project, messages, access }) {
+export function buildPrompt({ bot, bots, project, messages, access, resumed = false }) {
+  const accessLine =
+    access === 'read-only' ? 'Access: read-only. Do not change files.' : 'Access: full. You may change files.';
+  // A resumed session already holds the instructions and the older messages.
+  if (resumed) {
+    return [accessLine, 'New messages in the thread since your last reply:', ...formatThread(messages, bots)].join('\n');
+  }
   const others = Object.entries(bots)
     .filter(([name]) => name !== bot)
     .map(([name, id]) => `- ${name}: <@${id}>`);
-  const accessLine =
-    access === 'read-only' ? 'Access: read-only. Do not change files.' : 'Access: full. You may change files.';
 
   return [
     `You are ${bot}, one of three AI assistants in a Slack channel. Your reply is posted to a Slack thread as the ${bot} bot.`,

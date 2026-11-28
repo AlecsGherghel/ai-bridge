@@ -30,8 +30,17 @@ test('a top-level mention starts a thread at its own ts', () => {
     { threadTs: '2.0', ts: '2.0', close: false, bots: ['claude', 'grok'] });
 });
 
-test('no mention gives null', () => {
-  assert.equal(routeMessage(human({ text: 'hello' }), ctx), null);
+test('an owner message with no bot mention goes to the router', () => {
+  const orchestrate = (threadTs) => ({ threadTs, ts: '2.0', close: false, orchestrate: true, bots: [] });
+  assert.deepEqual(routeMessage(human({ text: 'hello' }), ctx), orchestrate('2.0'));
+  assert.deepEqual(routeMessage(human({ thread_ts: '1.0', text: 'and <@UOTHER>?' }), ctx), orchestrate('1.0'));
+});
+
+test('a bot message with no bot mention gives null', () => {
+  const event = { channel: 'C1', user: 'UCLAUDE', bot_id: 'BCLAUDE', ts: '2.0', thread_ts: '1.0', text: 'done' };
+  assert.equal(routeMessage(event, ctx), null);
+  const self = { channel: 'C1', subtype: 'bot_message', bot_id: 'BCODEX', ts: '2.0', text: '<@UCODEX> me' };
+  assert.equal(routeMessage(self, ctx), null);
 });
 
 test('a human close in a thread gives the close job', () => {
