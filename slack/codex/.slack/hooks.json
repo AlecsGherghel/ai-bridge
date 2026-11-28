@@ -1,0 +1,6 @@
+{
+  "hooks": {
+    "get-manifest": "sh -c 'cat manifest.json'",
+    "deploy": "node ../save-tokens.mjs codex"
+  }
+}

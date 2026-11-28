@@ -1,0 +1,10 @@
+{
+  "apps": {
+    "T04FC031DTN": {
+      "app_id": "A0CMJ3MMB3M",
+      "team_domain": "wiredstack-workspace",
+      "team_id": "T04FC031DTN"
+    }
+  },
+  "default": "wiredstack-workspace"
+}

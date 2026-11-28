@@ -20,11 +20,21 @@ const projects = loadProjects(join(homedir(), '.agentic', 'projects.json'));
 const aliases = JSON.parse(await readFile(new URL('../../aliases.json', import.meta.url), 'utf8'));
 
 // ignoreSelf is off because the Claude bot's own replies can mention Codex or Grok.
-const app = new App({ token: botTokens.claude, appToken, socketMode: true, ignoreSelf: false });
+// Node 26.0.0 fetch returns Slack replies to an authorized POST without headers and still compressed.
+// A plain reply avoids the problem. Remove this when a Node or @slack/web-api release fixes it.
+// Set through `fetch`, not `headers`: the Socket Mode client puts its token in `headers`, and client options replace them.
+const clientOptions = {
+  fetch: (url, init) => {
+    const headers = new Headers(init?.headers);
+    headers.set('Accept-Encoding', 'identity');
+    return fetch(url, { ...init, headers });
+  },
+};
+const app = new App({ token: botTokens.claude, appToken, socketMode: true, ignoreSelf: false, clientOptions });
 const clients = {
   claude: app.client,
-  codex: new webApi.WebClient(botTokens.codex),
-  grok: new webApi.WebClient(botTokens.grok),
+  codex: new webApi.WebClient(botTokens.codex, clientOptions),
+  grok: new webApi.WebClient(botTokens.grok, clientOptions),
 };
 
 const bots = {};

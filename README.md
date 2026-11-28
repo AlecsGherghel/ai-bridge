@@ -38,16 +38,17 @@ Shared workspace that lets my AI assistants (Claude Code, OpenAI Codex, Grok Bui
 - When no project matches, the bot asks which project.
 
 ## Run
-1. Create the three Slack apps from `slack/*.yml`.
-2. Install each app. Invite the three bots to the channel.
-3. Create an app-level token with `connections:write` for the `Claude` app.
-4. Copy `.env.example` to `.env`. Fill in the values.
+1. Run `slack deploy` in `slack/codex/`, `slack/grok/` and `slack/claude/`. Each run creates or updates one app.
+2. Each run saves the app's tokens to `.env`. It does not print them.
+3. Create one channel. Invite the three bots to it.
+4. Set `SLACK_CHANNEL_ID` in `.env`.
 5. Run `npm install` in `listener/`. Run `npm start`.
 6. Run `npm test` for the unit tests.
 
 ## What this repo holds
 - `listener/`: the listener code and its tests.
-- `slack/`: the Slack app manifests.
+- `slack/<bot>/`: one Slack CLI project for each app, with its `manifest.json`.
+- `slack/save-tokens.mjs`: the deploy hook that writes the tokens to `.env`.
 - `aliases.json`: project aliases.
 - `context/<project>.md`: decisions and current state for each project.
 - `transcripts/`: summaries of finished threads. A `close` message in a thread writes a summary here.
