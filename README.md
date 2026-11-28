@@ -67,6 +67,7 @@ Shared workspace that lets my AI assistants (Claude Code, OpenAI Codex, Grok Bui
 ## Reply format
 Every Slack message goes through one send path: a builder in `listener/src/blocks.js` makes `{ text, blocks }`, and `send` in `app.js` is the only `chat.postMessage` call. A test enforces this.
 - Reply: a Block Kit `markdown` block, so Slack renders standard Markdown, and a `context` footer with the project, the run time, the tokens and whether the session resumed. The `text` field keeps the plain mrkdwn reply for notifications and for the prompts.
+- Links: the listener reads the GitHub remote of the project and turns each bare `#123` in a reply into a link to that pull request or issue. It skips code and text that is already a link.
 - Notice (`Which project?`, hop cap, transcript saved): one `section` block.
 - Error: a `section` block with `*Run failed*` on the first line and the reason below it.
 - Usage: a Markdown table in a `markdown` block, with a `context` note on the USD estimate.

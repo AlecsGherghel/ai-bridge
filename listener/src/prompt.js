@@ -11,6 +11,7 @@ const FORMAT_GUIDE = [
   'Use **bold** for key names, dates and action items.',
   'Put code in a fenced block with its language.',
   'Use one table at most, and only for small data.',
+  'Write each pull request, issue, commit and web page as a Markdown link with its full URL, for example `[#123](https://github.com/org/repo/pull/123)`.',
   'Do not use HTML, images or Slack `*bold*` syntax.',
 ];
 

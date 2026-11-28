@@ -1,12 +1,15 @@
+import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import bolt from '@slack/bolt';
 import { errorMessage, footerText, isWorkingLine, noticeMessage, replyMessage, usageMessage, workingMessage } from './blocks.js';
 import { missingSession, runBot } from './cli.js';
 import { HOP_CAP, ROUTER_TIMEOUT_MS, loadConfig } from './config.js';
 import { hopForReply } from './hops.js';
+import { linkRefs, repoWebUrl } from './links.js';
 import { loadProjects, projectForThread } from './projects.js';
 import { buildSummaryPrompt } from './prompt.js';
 import { createQueue } from './queue.js';
@@ -75,6 +78,18 @@ function whichProject() {
   return `Which project? Name one of: ${projects.map((p) => p.name).join(', ')}.`;
 }
 
+const repoUrls = new Map();
+
+// The root comes from projects.json, never from Slack text.
+async function repoUrlFor(project) {
+  if (!repoUrls.has(project.root)) {
+    const remote = await promisify(execFile)('git', ['-C', project.root, 'remote', 'get-url', 'origin'])
+      .then(({ stdout }) => stdout, () => null);
+    repoUrls.set(project.root, repoWebUrl(remote));
+  }
+  return repoUrls.get(project.root);
+}
+
 async function runReply(bot, threadTs, project, messages, stored) {
   const base = { cwd: project.root, access };
   const { resumed, fresh } = replyRuns({ bot, bots, project, messages, stored, access });
@@ -130,7 +145,7 @@ async function replyJob(bot, threadTs, triggerTs) {
     const { text, usage, sessionId, resumed } = run;
     const seconds = Math.round((Date.now() - started) / 1000);
     await recordUsage({ bot, project: project.name, thread: threadTs, hop: hops, seconds }, usage);
-    const message = replyMessage({ markdown: text, footer: footerText({ project: project.name, seconds, usage, resumed }) });
+    const message = replyMessage({ markdown: linkRefs(text, await repoUrlFor(project)), footer: footerText({ project: project.name, seconds, usage, resumed }) });
     await send(bot, threadTs, message);
     // Set only after the post: a run that fails has answered nothing.
     sessions.set(sessionKey, { sessionId, seenTs: seen, project: project.name });
