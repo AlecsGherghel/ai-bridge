@@ -10,6 +10,7 @@ import { loadProjects, projectForThread } from './projects.js';
 import { buildPrompt, buildSummaryPrompt } from './prompt.js';
 import { createQueue } from './queue.js';
 import { cutReply, toMrkdwn } from './reply.js';
+import { appendUsage, formatSummary, localDay, readUsage, summarize } from './usage.js';
 import { alreadyRead, routeMessage } from './route.js';
 
 const { App, webApi } = bolt;
@@ -50,6 +51,12 @@ const botUserIds = Object.values(bots);
 const { enqueue } = createQueue();
 // Latest thread message that each bot saw at the start of its last run, by `thread:bot`. In memory only.
 const lastSeen = new Map();
+const usageFile = join(repoRoot, 'usage.jsonl');
+
+async function recordUsage(record, usage) {
+  if (!usage) return;
+  await appendUsage(usageFile, { ...record, ...usage }).catch((err) => console.error(err));
+}
 
 async function fetchThread(threadTs) {
   // shortcut: reads only the first 200 replies; add cursor paging if threads grow past 200.
@@ -86,11 +93,14 @@ async function replyJob(bot, threadTs, triggerTs) {
     }
     const prompt = buildPrompt({ bot, bots, project, messages: messages.slice(-THREAD_LIMIT), access });
     console.log(`${bot} start thread=${threadTs} project=${project.name} hop=${hops}`);
-    const reply = cutReply(toMrkdwn(await runBot(bot, { prompt, cwd: project.root, access })));
+    const { text, usage } = await runBot(bot, { prompt, cwd: project.root, access });
+    const seconds = Math.round((Date.now() - started) / 1000);
+    await recordUsage({ bot, project: project.name, thread: threadTs, hop: hops, seconds }, usage);
+    const reply = cutReply(toMrkdwn(text));
     await post(reply);
     // Set only after the post: a run that fails has answered nothing.
     lastSeen.set(seenKey, seen);
-    console.log(`${bot} posted thread=${threadTs} chars=${reply.length} seconds=${Math.round((Date.now() - started) / 1000)}`);
+    console.log(`${bot} posted thread=${threadTs} chars=${reply.length} seconds=${seconds} tokens=${usage ? usage.input + usage.cached + usage.output : '?'}`);
   } catch (err) {
     console.error(err);
     await post(`Run failed: ${err.message}`);
@@ -101,11 +111,14 @@ async function transcriptJob(threadTs) {
   const post = poster('claude', threadTs);
   try {
     const messages = await fetchThread(threadTs);
-    const summary = await runBot('claude', {
+    const started = Date.now();
+    const { text: summary, usage } = await runBot('claude', {
       prompt: buildSummaryPrompt(messages, bots),
       cwd: repoRoot,
       access: 'read-only',
     });
+    const seconds = Math.round((Date.now() - started) / 1000);
+    await recordUsage({ bot: 'claude', project: 'transcript', thread: threadTs, hop: 0, seconds }, usage);
     const path = join('transcripts', `${new Date().toISOString().slice(0, 10)}-${threadTs}.md`);
     await mkdir(join(repoRoot, 'transcripts'), { recursive: true });
     await writeFile(join(repoRoot, path), `${summary}\n`);
@@ -123,7 +136,13 @@ function schedule(threadTs, job) {
 app.event('message', async ({ event }) => {
   const route = routeMessage(event, { channelId, botUserIds, botsByUserId, userIdByBotId });
   if (!route) return;
-  const { threadTs, ts, close, bots: mentioned } = route;
+  const { threadTs, ts, close, usage, bots: mentioned } = route;
+  if (usage) {
+    const day = localDay();
+    const summary = formatSummary(summarize(await readUsage(usageFile), day), day);
+    await poster('claude', threadTs)(summary).catch((err) => console.error(err));
+    return;
+  }
   if (close) {
     schedule(threadTs, () => transcriptJob(threadTs));
     return;

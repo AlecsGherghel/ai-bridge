@@ -15,6 +15,10 @@ export function routeMessage(event, { channelId, botUserIds, botsByUserId, userI
     return { threadTs, ts: event.ts, close: true, bots: [] };
   }
 
+  if (!isBotMessage(event, botUserIds) && text.trim().toLowerCase() === 'usage') {
+    return { threadTs, ts: event.ts, close: false, usage: true, bots: [] };
+  }
+
   const author = event.user ?? userIdByBotId[event.bot_id];
   const bots = mentionedBots(text, botsByUserId, author);
   return bots.length ? { threadTs, ts: event.ts, close: false, bots } : null;

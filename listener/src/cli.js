@@ -18,7 +18,7 @@ export function buildCommand(bot, { prompt, cwd, access, outFile }) {
     return { cmd: 'zsh', args: ['-ic', 'claude "$@"', 'zsh', ...args], cwd };
   }
   if (bot === 'codex') {
-    const args = ['exec', '--sandbox', full ? 'workspace-write' : 'read-only', '-C', cwd,
+    const args = ['exec', '--json', '--sandbox', full ? 'workspace-write' : 'read-only', '-C', cwd,
       '--skip-git-repo-check', '-o', outFile, prompt];
     return { cmd: 'codex', args, cwd };
   }
@@ -44,6 +44,34 @@ export function parseOutput(bot, stdout, outFileContent) {
   const text = typeof raw === 'string' ? raw.trim() : '';
   if (!text) throw new Error(`${bot} returned an empty reply`);
   return text;
+}
+
+function codexUsage(stdout) {
+  const total = { input: 0, cached: 0, output: 0, costUsd: null };
+  for (const line of stdout.split('\n')) {
+    if (!line.includes('"turn.completed"')) continue;
+    const { usage = {} } = JSON.parse(line);
+    total.cached += usage.cached_input_tokens ?? 0;
+    total.input += (usage.input_tokens ?? 0) - (usage.cached_input_tokens ?? 0);
+    total.output += usage.output_tokens ?? 0;
+  }
+  return total;
+}
+
+// `input` is tokens that were not read from a cache. A usage record must never stop a reply, so a bad shape gives null.
+export function parseUsage(bot, stdout) {
+  try {
+    if (bot === 'codex') return codexUsage(stdout);
+    const { usage, total_cost_usd: costUsd = null } = JSON.parse(stdout);
+    return {
+      input: (usage.input_tokens ?? 0) + (usage.cache_creation_input_tokens ?? 0),
+      cached: usage.cache_read_input_tokens ?? 0,
+      output: usage.output_tokens ?? 0,
+      costUsd,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function runFailure(err, timedOut) {
@@ -92,7 +120,7 @@ export async function runBot(bot, { prompt, cwd, access }) {
     const { cmd, args } = buildCommand(bot, { prompt, cwd, access, outFile });
     const stdout = await runCommand(cmd, args, { cwd });
     const outFileContent = outFile ? await readFile(outFile, 'utf8').catch(() => '') : '';
-    return parseOutput(bot, stdout, outFileContent);
+    return { text: parseOutput(bot, stdout, outFileContent), usage: parseUsage(bot, stdout) };
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true });
   }

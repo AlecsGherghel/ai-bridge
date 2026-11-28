@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { buildCommand, parseOutput, runFailure, runCommand } from '../src/cli.js';
+import { buildCommand, parseOutput, parseUsage, runFailure, runCommand } from '../src/cli.js';
 
 const opts = { prompt: 'say hi; rm -rf /', cwd: '/p/root', outFile: '/tmp/x/reply.md' };
 
@@ -15,7 +15,7 @@ test('claude command in both access levels', () => {
 });
 
 test('codex command in both access levels', () => {
-  const args = (sandbox) => ['exec', '--sandbox', sandbox, '-C', '/p/root', '--skip-git-repo-check',
+  const args = (sandbox) => ['exec', '--json', '--sandbox', sandbox, '-C', '/p/root', '--skip-git-repo-check',
     '-o', '/tmp/x/reply.md', opts.prompt];
   assert.deepEqual(buildCommand('codex', { ...opts, access: 'read-only' }),
     { cmd: 'codex', args: args('read-only'), cwd: '/p/root' });
@@ -76,4 +76,23 @@ test('a zsh function child that runs past the timeout is killed and reports the 
 test('runCommand returns stdout and keeps an argument with shell characters whole', async () => {
   const out = await runCommand('zsh', ['-ic', 'printf %s "$@"', 'zsh', '$(echo pwned); `id`'], { cwd: process.cwd() });
   assert.equal(out, '$(echo pwned); `id`');
+});
+
+test('parseUsage gives the same shape for the three CLIs', () => {
+  const claude = JSON.stringify({ result: 'ok', total_cost_usd: 0.03,
+    usage: { input_tokens: 2, cache_creation_input_tokens: 8038, cache_read_input_tokens: 19405, output_tokens: 10 } });
+  assert.deepEqual(parseUsage('claude', claude), { input: 8040, cached: 19405, output: 10, costUsd: 0.03 });
+  const grok = JSON.stringify({ text: 'ok', total_cost_usd: 0.013,
+    usage: { input_tokens: 14725, cache_read_input_tokens: 7040, output_tokens: 983 } });
+  assert.deepEqual(parseUsage('grok', grok), { input: 14725, cached: 7040, output: 983, costUsd: 0.013 });
+  const turn = (usage) => JSON.stringify({ type: 'turn.completed', usage });
+  const codex = [JSON.stringify({ type: 'thread.started' }),
+    turn({ input_tokens: 19663, cached_input_tokens: 12672, output_tokens: 5 }),
+    turn({ input_tokens: 100, cached_input_tokens: 0, output_tokens: 7 })].join('\n');
+  assert.deepEqual(parseUsage('codex', codex), { input: 7091, cached: 12672, output: 12, costUsd: null });
+});
+
+test('parseUsage gives null for output without usage data', () => {
+  assert.equal(parseUsage('claude', 'not json'), null);
+  assert.equal(parseUsage('grok', JSON.stringify({ text: 'ok' })), null);
 });

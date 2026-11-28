@@ -60,3 +60,13 @@ test('a trigger that the last run of the bot already read needs no new run', () 
   assert.equal(alreadyRead('1795904396.848779', '1795904360.191379'), false);
   assert.equal(alreadyRead('1795904321.488409', undefined), false);
 });
+
+test('a human usage message asks for the totals of the day', () => {
+  assert.deepEqual(routeMessage(human({ text: ' Usage ' }), ctx),
+    { threadTs: '2.0', ts: '2.0', close: false, usage: true, bots: [] });
+});
+
+test('usage from a bot is not a usage request', () => {
+  const event = { channel: 'C1', user: 'UCLAUDE', bot_id: 'BCLAUDE', ts: '2.0', text: 'usage' };
+  assert.equal(routeMessage(event, ctx), null);
+});

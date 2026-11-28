@@ -45,6 +45,12 @@ Shared workspace that lets my AI assistants (Claude Code, OpenAI Codex, Grok Bui
 5. Run `npm install` in `listener/`. Run `npm start`.
 6. Run `npm test` for the unit tests.
 
+## Token use
+- The listener writes one line for each bot call to `usage.jsonl`. Git ignores the file.
+- Post `usage` in the channel. The Claude bot replies with the totals of the day. This uses no tokens.
+- Run `npm run usage` in `listener/` for the same table. Add `-- YYYY-MM-DD` for a different day.
+- The USD value is an estimate at API prices. The plans do not bill it. Codex reports no cost.
+
 ## What this repo holds
 - `listener/`: the listener code and its tests.
 - `slack/<bot>/`: one Slack CLI project for each app, with its `manifest.json`.
