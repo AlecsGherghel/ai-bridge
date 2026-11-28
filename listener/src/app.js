@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import bolt from '@slack/bolt';
+import { footerText, isWorkingLine, replyBlocks, workingBlocks, workingText } from './blocks.js';
 import { missingSession, runBot } from './cli.js';
 import { HOP_CAP, ROUTER_TIMEOUT_MS, loadConfig } from './config.js';
 import { hopForReply } from './hops.js';
@@ -64,11 +65,11 @@ async function recordUsage(record, usage) {
 async function fetchThread(threadTs) {
   // shortcut: reads only the first 200 replies; add cursor paging if threads grow past 200.
   const { messages = [] } = await app.client.conversations.replies({ channel: channelId, ts: threadTs, limit: 200 });
-  return messages;
+  return messages.filter((m) => !isWorkingLine(m));
 }
 
 function poster(bot, threadTs) {
-  return (text) => clients[bot].chat.postMessage({ channel: channelId, thread_ts: threadTs, text });
+  return (text, blocks) => clients[bot].chat.postMessage({ channel: channelId, thread_ts: threadTs, text, blocks });
 }
 
 function whichProject() {
@@ -80,14 +81,14 @@ async function runReply(bot, threadTs, project, messages, stored) {
   const { resumed, fresh } = replyRuns({ bot, bots, project, messages, stored, access });
   if (resumed) {
     try {
-      return await runBot(bot, { ...base, ...resumed });
+      return { ...(await runBot(bot, { ...base, ...resumed })), resumed: true };
     } catch (err) {
       // A timeout, a usage limit or a crash would fail again, and with full access repeat its side effects.
       if (!missingSession(err)) throw err;
       console.log(`${bot} session missing thread=${threadTs}: ${err.message}. Starting a new session.`);
     }
   }
-  return runBot(bot, { ...base, ...fresh });
+  return { ...(await runBot(bot, { ...base, ...fresh })), resumed: false };
 }
 
 async function replyJob(bot, threadTs, triggerTs) {
@@ -115,11 +116,24 @@ async function replyJob(bot, threadTs, triggerTs) {
       return;
     }
     console.log(`${bot} start thread=${threadTs} project=${project.name} hop=${hops}`);
-    const { text, usage, sessionId } = await runReply(bot, threadTs, project, messages, stored);
+    const working = await post(workingText(bot), workingBlocks(bot)).catch((err) => {
+      console.error(`${bot} could not post the working line: ${err.message}`);
+    });
+    let run;
+    try {
+      run = await runReply(bot, threadTs, project, messages, stored);
+    } finally {
+      if (working?.ts) {
+        await clients[bot].chat
+          .delete({ channel: channelId, ts: working.ts })
+          .catch((err) => console.error(`${bot} could not delete the working line: ${err.message}`));
+      }
+    }
+    const { text, usage, sessionId, resumed } = run;
     const seconds = Math.round((Date.now() - started) / 1000);
     await recordUsage({ bot, project: project.name, thread: threadTs, hop: hops, seconds }, usage);
     const reply = cutReply(toMrkdwn(text));
-    await post(reply);
+    await post(reply, replyBlocks(cutReply(text), footerText({ project: project.name, seconds, usage, resumed })));
     // Set only after the post: a run that fails has answered nothing.
     sessions.set(sessionKey, { sessionId, seenTs: seen, project: project.name });
     // One writer at a time: two threads that save at once must not reorder their renames.
