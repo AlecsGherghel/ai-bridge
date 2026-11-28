@@ -9,8 +9,8 @@ import { hopForReply } from './hops.js';
 import { loadProjects, projectForThread } from './projects.js';
 import { buildPrompt, buildSummaryPrompt } from './prompt.js';
 import { createQueue } from './queue.js';
-import { cutReply } from './reply.js';
-import { routeMessage } from './route.js';
+import { cutReply, toMrkdwn } from './reply.js';
+import { alreadyRead, routeMessage } from './route.js';
 
 const { App, webApi } = bolt;
 
@@ -48,6 +48,8 @@ for (const [name, client] of Object.entries(clients)) {
 }
 const botUserIds = Object.values(bots);
 const { enqueue } = createQueue();
+// Latest thread message that each bot saw at the start of its last run, by `thread:bot`. In memory only.
+const lastSeen = new Map();
 
 async function fetchThread(threadTs) {
   // shortcut: reads only the first 200 replies; add cursor paging if threads grow past 200.
@@ -59,13 +61,22 @@ function poster(bot, threadTs) {
   return (text) => clients[bot].chat.postMessage({ channel: channelId, thread_ts: threadTs, text });
 }
 
-async function replyJob(bot, threadTs) {
+async function replyJob(bot, threadTs, triggerTs) {
   const post = poster(bot, threadTs);
+  const seenKey = `${threadTs}:${bot}`;
+  // A reply that this bot wrote after it read the trigger message already answers it.
+  if (alreadyRead(triggerTs, lastSeen.get(seenKey))) {
+    console.log(`${bot} skip thread=${threadTs}: its last run already read message ${triggerTs}`);
+    return;
+  }
+  const started = Date.now();
   try {
     const messages = await fetchThread(threadTs);
+    const seen = messages.at(-1)?.ts ?? triggerTs;
     const hops = hopForReply(messages, botUserIds);
     if (hops > HOP_CAP) {
       if (hops === HOP_CAP + 1) await post(`Hop cap reached (${HOP_CAP}). Reply to continue.`);
+      console.log(`${bot} stop thread=${threadTs}: hop cap`);
       return;
     }
     const project = projectForThread(messages, botUserIds, projects, aliases);
@@ -74,7 +85,12 @@ async function replyJob(bot, threadTs) {
       return;
     }
     const prompt = buildPrompt({ bot, bots, project, messages: messages.slice(-THREAD_LIMIT), access });
-    await post(cutReply(await runBot(bot, { prompt, cwd: project.root, access })));
+    console.log(`${bot} start thread=${threadTs} project=${project.name} hop=${hops}`);
+    const reply = cutReply(toMrkdwn(await runBot(bot, { prompt, cwd: project.root, access })));
+    await post(reply);
+    // Set only after the post: a run that fails has answered nothing.
+    lastSeen.set(seenKey, seen);
+    console.log(`${bot} posted thread=${threadTs} chars=${reply.length} seconds=${Math.round((Date.now() - started) / 1000)}`);
   } catch (err) {
     console.error(err);
     await post(`Run failed: ${err.message}`);
@@ -107,13 +123,13 @@ function schedule(threadTs, job) {
 app.event('message', async ({ event }) => {
   const route = routeMessage(event, { channelId, botUserIds, botsByUserId, userIdByBotId });
   if (!route) return;
-  const { threadTs, close, bots: mentioned } = route;
+  const { threadTs, ts, close, bots: mentioned } = route;
   if (close) {
     schedule(threadTs, () => transcriptJob(threadTs));
     return;
   }
   for (const bot of mentioned) {
-    schedule(threadTs, () => replyJob(bot, threadTs));
+    schedule(threadTs, () => replyJob(bot, threadTs, ts));
   }
 });
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { routeMessage } from '../src/route.js';
+import { alreadyRead, routeMessage } from '../src/route.js';
 
 const ctx = {
   channelId: 'C1',
@@ -21,13 +21,13 @@ test('ignores an unhandled subtype', () => {
 test('handles file_share, thread_broadcast and bot_message', () => {
   for (const subtype of ['file_share', 'thread_broadcast', 'bot_message']) {
     assert.deepEqual(routeMessage(human({ subtype, text: '<@UCODEX> look' }), ctx),
-      { threadTs: '2.0', close: false, bots: ['codex'] });
+      { threadTs: '2.0', ts: '2.0', close: false, bots: ['codex'] });
   }
 });
 
 test('a top-level mention starts a thread at its own ts', () => {
   assert.deepEqual(routeMessage(human({ text: '<@UCLAUDE> and <@UGROK>' }), ctx),
-    { threadTs: '2.0', close: false, bots: ['claude', 'grok'] });
+    { threadTs: '2.0', ts: '2.0', close: false, bots: ['claude', 'grok'] });
 });
 
 test('no mention gives null', () => {
@@ -36,7 +36,7 @@ test('no mention gives null', () => {
 
 test('a human close in a thread gives the close job', () => {
   assert.deepEqual(routeMessage(human({ thread_ts: '1.0', text: '  Close ' }), ctx),
-    { threadTs: '1.0', close: true, bots: [] });
+    { threadTs: '1.0', ts: '2.0', close: true, bots: [] });
 });
 
 test('close outside a thread is not a close job', () => {
@@ -51,5 +51,12 @@ test('close from a bot is not a close job', () => {
 test('a bot message without user does not trigger itself', () => {
   const event = { channel: 'C1', subtype: 'bot_message', bot_id: 'BCODEX', ts: '2.0', thread_ts: '1.0',
     text: '<@UCODEX> and <@UGROK>' };
-  assert.deepEqual(routeMessage(event, ctx), { threadTs: '1.0', close: false, bots: ['grok'] });
+  assert.deepEqual(routeMessage(event, ctx), { threadTs: '1.0', ts: '2.0', close: false, bots: ['grok'] });
+});
+
+test('a trigger that the last run of the bot already read needs no new run', () => {
+  assert.equal(alreadyRead('1795904360.191379', '1795904360.191379'), true);
+  assert.equal(alreadyRead('1795904321.488409', '1795904360.191379'), true);
+  assert.equal(alreadyRead('1795904396.848779', '1795904360.191379'), false);
+  assert.equal(alreadyRead('1795904321.488409', undefined), false);
 });

@@ -11,11 +11,13 @@ const messages = [
 test('buildPrompt keeps the order and labels authors', () => {
   const prompt = buildPrompt({ bot: 'codex', bots, project: { name: 'p', root: '/r' }, messages, access: 'read-only' });
   const order = ['You are codex', '/r', 'Do not change files.', '<@UCLAUDE>', 'Mention another assistant only',
-    'Reply with the message text only.', 'user: hi <@UCODEX>', 'codex: hello'];
+    'Reply with the message text only.', 'owner: hi @codex', 'codex: hello'];
   const positions = order.map((part) => prompt.indexOf(part));
   assert.ok(positions.every((p) => p >= 0), `missing part in:\n${prompt}`);
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
   assert.ok(!prompt.includes('- codex: <@UCODEX>'));
+  assert.match(prompt, /`@codex` is you/);
+  assert.match(prompt, /Never write your own tag/);
   assert.match(prompt, /Do not start the reply with an `ASK:` line/);
 });
 

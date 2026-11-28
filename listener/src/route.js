@@ -12,10 +12,14 @@ export function routeMessage(event, { channelId, botUserIds, botsByUserId, userI
   const inThread = Boolean(event.thread_ts) && event.thread_ts !== event.ts;
 
   if (inThread && !isBotMessage(event, botUserIds) && text.trim().toLowerCase() === 'close') {
-    return { threadTs, close: true, bots: [] };
+    return { threadTs, ts: event.ts, close: true, bots: [] };
   }
 
   const author = event.user ?? userIdByBotId[event.bot_id];
   const bots = mentionedBots(text, botsByUserId, author);
-  return bots.length ? { threadTs, close: false, bots } : null;
+  return bots.length ? { threadTs, ts: event.ts, close: false, bots } : null;
+}
+
+export function alreadyRead(triggerTs, lastSeenTs) {
+  return Number(triggerTs) <= Number(lastSeenTs ?? 0);
 }
