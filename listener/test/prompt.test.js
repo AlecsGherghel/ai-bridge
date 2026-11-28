@@ -16,6 +16,7 @@ test('buildPrompt keeps the order and labels authors', () => {
   assert.ok(positions.every((p) => p >= 0), `missing part in:\n${prompt}`);
   assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
   assert.ok(!prompt.includes('- codex: <@UCODEX>'));
+  assert.match(prompt, /Do not start the reply with an `ASK:` line/);
 });
 
 test('full access drops the read-only line', () => {
@@ -27,4 +28,5 @@ test('buildSummaryPrompt asks for the three sections', () => {
   const prompt = buildSummaryPrompt(messages, bots);
   assert.match(prompt, /Topic, Decisions, Open points/);
   assert.match(prompt, /codex: hello/);
+  assert.match(prompt, /Do not start the reply with an `ASK:` line/);
 });

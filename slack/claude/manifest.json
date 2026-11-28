@@ -1,6 +1,6 @@
 {
   "display_information": { "name": "Claude" },
   "features": { "bot_user": { "display_name": "Claude", "always_online": true } },
-  "oauth_config": { "scopes": { "bot": ["channels:history", "chat:write"] } },
-  "settings": { "socket_mode_enabled": true, "event_subscriptions": { "bot_events": ["message.channels"] } }
+  "oauth_config": { "scopes": { "bot": ["channels:history", "groups:history", "chat:write"] } },
+  "settings": { "socket_mode_enabled": true, "event_subscriptions": { "bot_events": ["message.channels", "message.groups"] } }
 }

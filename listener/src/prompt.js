@@ -1,3 +1,6 @@
+// The owner's global agent rules ask for an `ASK:` first line in terminal replies. A Slack reader does not need it.
+const NO_ASK_LINE = 'Do not start the reply with an `ASK:` line. That rule is for terminal replies, not for Slack.';
+
 function formatThread(messages, bots) {
   const botByUserId = Object.fromEntries(Object.entries(bots).map(([name, id]) => [id, name]));
   return messages.map((m) => `${botByUserId[m.user] ?? (m.bot_id ? 'bot' : 'user')}: ${m.text ?? ''}`);
@@ -18,6 +21,7 @@ export function buildPrompt({ bot, bots, project, messages, access }) {
     ...others,
     'Mention another assistant only when you need its input.',
     'Reply with the message text only. Keep it short. Use Slack mrkdwn.',
+    NO_ASK_LINE,
     '',
     'Thread:',
     ...formatThread(messages, bots),
@@ -28,6 +32,7 @@ export function buildSummaryPrompt(messages, bots) {
   return [
     'Summarise this Slack thread in Markdown with three sections: Topic, Decisions, Open points.',
     'Reply with the Markdown only. Do not change files.',
+    NO_ASK_LINE,
     '',
     'Thread:',
     ...formatThread(messages, bots),

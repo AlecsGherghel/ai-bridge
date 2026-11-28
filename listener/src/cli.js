@@ -70,6 +70,8 @@ export async function runCommand(cmd, args, { cwd, timeoutMs = RUN_TIMEOUT_MS })
   // shortcut: grandchildren of the CLI are not killed; walk the full tree if they outlive it.
   const timer = setTimeout(async () => {
     timedOut = true;
+    // Freeze zsh first, so it cannot fork the CLI between the two kills.
+    run.child.kill('SIGSTOP');
     await execFileAsync('pkill', ['-KILL', '-P', String(run.child.pid)]).catch(() => {});
     run.child.kill('SIGKILL');
   }, timeoutMs);
