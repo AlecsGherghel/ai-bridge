@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { buildPrompt, buildSummaryPrompt } from '../src/prompt.js';
+
+const bots = { claude: 'UCLAUDE', codex: 'UCODEX', grok: 'UGROK' };
+const messages = [
+  { user: 'UHUMAN', text: 'hi <@UCODEX>' },
+  { user: 'UCODEX', bot_id: 'B2', text: 'hello' },
+];
+
+test('buildPrompt keeps the order and labels authors', () => {
+  const prompt = buildPrompt({ bot: 'codex', bots, project: { name: 'p', root: '/r' }, messages, access: 'read-only' });
+  const order = ['You are codex', '/r', 'Do not change files.', '<@UCLAUDE>', 'Mention another assistant only',
+    'Reply with the message text only.', 'user: hi <@UCODEX>', 'codex: hello'];
+  const positions = order.map((part) => prompt.indexOf(part));
+  assert.ok(positions.every((p) => p >= 0), `missing part in:\n${prompt}`);
+  assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
+  assert.ok(!prompt.includes('- codex: <@UCODEX>'));
+});
+
+test('full access drops the read-only line', () => {
+  const prompt = buildPrompt({ bot: 'claude', bots, project: { name: 'p', root: '/r' }, messages, access: 'full' });
+  assert.ok(!prompt.includes('Do not change files.'));
+});
+
+test('buildSummaryPrompt asks for the three sections', () => {
+  const prompt = buildSummaryPrompt(messages, bots);
+  assert.match(prompt, /Topic, Decisions, Open points/);
+  assert.match(prompt, /codex: hello/);
+});

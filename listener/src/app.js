@@ -1,0 +1,111 @@
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import bolt from '@slack/bolt';
+import { runBot } from './cli.js';
+import { HOP_CAP, THREAD_LIMIT, loadConfig } from './config.js';
+import { hopForReply } from './hops.js';
+import { loadProjects, projectForThread } from './projects.js';
+import { buildPrompt, buildSummaryPrompt } from './prompt.js';
+import { createQueue } from './queue.js';
+import { cutReply } from './reply.js';
+import { routeMessage } from './route.js';
+
+const { App, webApi } = bolt;
+
+const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+const { appToken, botTokens, channelId, access } = loadConfig(process.env);
+const projects = loadProjects(join(homedir(), '.agentic', 'projects.json'));
+const aliases = JSON.parse(await readFile(new URL('../../aliases.json', import.meta.url), 'utf8'));
+
+// ignoreSelf is off because the Claude bot's own replies can mention Codex or Grok.
+const app = new App({ token: botTokens.claude, appToken, socketMode: true, ignoreSelf: false });
+const clients = {
+  claude: app.client,
+  codex: new webApi.WebClient(botTokens.codex),
+  grok: new webApi.WebClient(botTokens.grok),
+};
+
+const bots = {};
+const botsByUserId = {};
+const userIdByBotId = {};
+for (const [name, client] of Object.entries(clients)) {
+  const auth = await client.auth.test();
+  bots[name] = auth.user_id;
+  botsByUserId[auth.user_id] = name;
+  userIdByBotId[auth.bot_id] = auth.user_id;
+}
+const botUserIds = Object.values(bots);
+const { enqueue } = createQueue();
+
+async function fetchThread(threadTs) {
+  // shortcut: reads only the first 200 replies; add cursor paging if threads grow past 200.
+  const { messages = [] } = await app.client.conversations.replies({ channel: channelId, ts: threadTs, limit: 200 });
+  return messages;
+}
+
+function poster(bot, threadTs) {
+  return (text) => clients[bot].chat.postMessage({ channel: channelId, thread_ts: threadTs, text });
+}
+
+async function replyJob(bot, threadTs) {
+  const post = poster(bot, threadTs);
+  try {
+    const messages = await fetchThread(threadTs);
+    const hops = hopForReply(messages, botUserIds);
+    if (hops > HOP_CAP) {
+      if (hops === HOP_CAP + 1) await post(`Hop cap reached (${HOP_CAP}). Reply to continue.`);
+      return;
+    }
+    const project = projectForThread(messages, botUserIds, projects, aliases);
+    if (!project) {
+      await post(`Which project? Name one of: ${projects.map((p) => p.name).join(', ')}.`);
+      return;
+    }
+    const prompt = buildPrompt({ bot, bots, project, messages: messages.slice(-THREAD_LIMIT), access });
+    await post(cutReply(await runBot(bot, { prompt, cwd: project.root, access })));
+  } catch (err) {
+    console.error(err);
+    await post(`Run failed: ${err.message}`);
+  }
+}
+
+async function transcriptJob(threadTs) {
+  const post = poster('claude', threadTs);
+  try {
+    const messages = await fetchThread(threadTs);
+    const summary = await runBot('claude', {
+      prompt: buildSummaryPrompt(messages, bots),
+      cwd: repoRoot,
+      access: 'read-only',
+    });
+    const path = join('transcripts', `${new Date().toISOString().slice(0, 10)}-${threadTs}.md`);
+    await mkdir(join(repoRoot, 'transcripts'), { recursive: true });
+    await writeFile(join(repoRoot, path), `${summary}\n`);
+    await post(`Transcript saved: ${path}`);
+  } catch (err) {
+    console.error(err);
+    await post(`Run failed: ${err.message}`);
+  }
+}
+
+function schedule(threadTs, job) {
+  enqueue(threadTs, job).catch((err) => console.error(err));
+}
+
+app.event('message', async ({ event }) => {
+  const route = routeMessage(event, { channelId, botUserIds, botsByUserId, userIdByBotId });
+  if (!route) return;
+  const { threadTs, close, bots: mentioned } = route;
+  if (close) {
+    schedule(threadTs, () => transcriptJob(threadTs));
+    return;
+  }
+  for (const bot of mentioned) {
+    schedule(threadTs, () => replyJob(bot, threadTs));
+  }
+});
+
+await app.start();
+console.log(`Listening on channel ${channelId} with access ${access}`);
