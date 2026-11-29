@@ -186,6 +186,7 @@ test('missingSession matches the missing-session text of each CLI only', () => {
   assert.ok(missingSession(failed('', `Session "${id}" not found locally. No saved copy of session ${id} was found remotely`)));
   const longGrok = `Session "${id}" not found locally. ${'x'.repeat(400)} No saved copy of session ${id} was found remotely`;
   assert.ok(missingSession(failed(longGrok)), 'a match past the 300-character cut still counts');
+  assert.ok(missingSession(failed("error: cannot resume this session under sandbox profile 'read-only': it was created with 'off'.")));
   assert.ok(!missingSession(failed('You have hit your usage limit')));
   assert.ok(!missingSession(runFailure(new Error('x'), true)));
   assert.ok(!missingSession(new Error('spawn codex ENOENT')));

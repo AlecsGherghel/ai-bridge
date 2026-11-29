@@ -165,11 +165,13 @@ export function sessionFor(bot, session, newId = randomUUID) {
   return { id: newId(), resume: false };
 }
 
-// The texts each CLI gives for a resume of a session it does not hold, measured on 2026-11-29.
+// The texts each CLI gives for a resume of a session it cannot use, measured on 2026-11-29.
 const MISSING_SESSION = [
   /No conversation found with session ID/,
   /no rollout found for thread id/,
   /No saved copy of session/,
+  // grok refuses a resume under a sandbox profile other than the one the session started with. A new session is the only way on.
+  /cannot resume this session under sandbox profile/,
 ];
 
 // runFailure keeps only 300 characters, so read the full output of the cause too.
