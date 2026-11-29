@@ -8,11 +8,21 @@ import { RUN_TIMEOUT_MS } from './config.js';
 
 const execFileAsync = promisify(execFile);
 const API_KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'XAI_API_KEY'];
+// The macOS sandbox does not block the network, so these rules stop the outbound writes of a read-only run.
+// shortcut: a deny list cannot cover every outbound command (for example `curl -X POST`); move to a network sandbox when grok has one on macOS.
+const GROK_OUTBOUND = ['git push', 'gh api', 'gh release',
+  ...['comment', 'review', 'merge', 'close', 'create', 'edit'].map((verb) => `gh pr ${verb}`),
+  ...['comment', 'create', 'close', 'edit'].map((verb) => `gh issue ${verb}`)];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function sessionArgs(session, newFlag, resumeFlag) {
   if (!session) return [];
   return [session.resume ? resumeFlag : newFlag, session.id];
+}
+
+// Not `--permission-mode plan`: a headless run cannot ask for approval, so plan mode cancels the turn at the first shell command.
+function grokReadOnlyArgs() {
+  return ['--sandbox', 'read-only', ...GROK_OUTBOUND.flatMap((command) => ['--deny', `Bash(${command}*)`])];
 }
 
 export function buildCommand(bot, { prompt, cwd, access, outFile, model = 'sonnet', session }) {
@@ -40,7 +50,7 @@ export function buildCommand(bot, { prompt, cwd, access, outFile, model = 'sonne
   }
   if (bot === 'grok') {
     const args = ['-p', prompt, '--cwd', cwd, '--output-format', 'json', '--max-turns', '10',
-      ...(full ? ['--always-approve'] : ['--permission-mode', 'plan']), ...sessionArgs(session, '-s', '-r')];
+      '--always-approve', ...(full ? [] : grokReadOnlyArgs()), ...sessionArgs(session, '-s', '-r')];
     return { cmd: 'grok', args, cwd };
   }
   throw new Error(`Unknown bot: ${bot}`);
@@ -54,6 +64,10 @@ export function parseOutput(bot, stdout, outFileContent) {
       json = JSON.parse(stdout);
     } catch (e) {
       throw new Error(`${bot} returned output that is not valid JSON`, { cause: e });
+    }
+    // grok exits 0 on a cancelled turn, and `text` then holds only the words before the tool call.
+    if (bot === 'grok' && json?.stopReason && json.stopReason !== 'end_turn') {
+      throw new Error(`grok stopped before it finished (${json.stopReason})`);
     }
     raw = json?.[bot === 'claude' ? 'result' : 'text'];
   }
@@ -173,7 +187,14 @@ export async function runBot(bot, { prompt, cwd, access, model, timeoutMs, sessi
     const stdout = await runCommand(cmd, args, { cwd, timeoutMs });
     const outFileContent = outFile ? await readFile(outFile, 'utf8').catch(() => '') : '';
     const sessionId = session ? sessionArg?.id ?? codexSessionId(stdout) : null;
-    return { text: parseOutput(bot, stdout, outFileContent), usage: parseUsage(bot, stdout), sessionId };
+    const usage = parseUsage(bot, stdout);
+    try {
+      return { text: parseOutput(bot, stdout, outFileContent), usage, sessionId };
+    } catch (err) {
+      // A run that used tokens and gave no usable reply still counts in the daily totals.
+      err.usage = usage;
+      throw err;
+    }
   } finally {
     if (dir) await rm(dir, { recursive: true, force: true });
   }

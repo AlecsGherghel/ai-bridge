@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import {
-  buildCommand, codexSessionId, missingSession, parseOutput, parseUsage, runFailure, runCommand, sessionFor,
+  buildCommand, codexSessionId, missingSession, parseOutput, parseUsage, runBot, runFailure, runCommand, sessionFor,
 } from '../src/cli.js';
 
 const opts = { prompt: 'say hi; rm -rf /', cwd: '/p/root', outFile: '/tmp/x/reply.md' };
@@ -26,11 +29,29 @@ test('codex command in both access levels', () => {
 });
 
 test('grok command in both access levels', () => {
-  const base = ['-p', opts.prompt, '--cwd', '/p/root', '--output-format', 'json', '--max-turns', '10'];
-  assert.deepEqual(buildCommand('grok', { ...opts, access: 'read-only' }),
-    { cmd: 'grok', args: [...base, '--permission-mode', 'plan'], cwd: '/p/root' });
-  assert.deepEqual(buildCommand('grok', { ...opts, access: 'full' }),
-    { cmd: 'grok', args: [...base, '--always-approve'], cwd: '/p/root' });
+  const base = ['-p', opts.prompt, '--cwd', '/p/root', '--output-format', 'json', '--max-turns', '10', '--always-approve'];
+  const readOnly = buildCommand('grok', { ...opts, access: 'read-only' });
+  assert.deepEqual({ ...readOnly, args: readOnly.args.slice(0, base.length + 2) },
+    { cmd: 'grok', args: [...base, '--sandbox', 'read-only'], cwd: '/p/root' });
+  assert.ok(!readOnly.args.includes('plan'));
+  assert.deepEqual(buildCommand('grok', { ...opts, access: 'full' }), { cmd: 'grok', args: base, cwd: '/p/root' });
+});
+
+test('grok read-only denies outbound writes', () => {
+  const { args } = buildCommand('grok', { ...opts, access: 'read-only' });
+  const denied = args.filter((arg, i) => args[i - 1] === '--deny');
+  for (const rule of ['Bash(git push*)', 'Bash(gh pr comment*)', 'Bash(gh pr merge*)', 'Bash(gh issue create*)', 'Bash(gh api*)']) {
+    assert.ok(denied.includes(rule), rule);
+  }
+  assert.equal(denied.length, 13);
+  assert.ok(!buildCommand('grok', { ...opts, access: 'full' }).args.includes('--deny'));
+});
+
+test('a grok turn that did not end is a failure', () => {
+  const out = (stopReason) => JSON.stringify({ text: 'I will read the PR now.', stopReason });
+  assert.throws(() => parseOutput('grok', out('cancelled'), ''), /stopped before it finished \(cancelled\)/);
+  assert.throws(() => parseOutput('grok', out('max_turn_requests'), ''), /max_turn_requests/);
+  assert.equal(parseOutput('grok', out('end_turn'), ''), 'I will read the PR now.');
 });
 
 const id = '0199a213-81c0-7800-8aa1-bbab2a035a53';
@@ -168,4 +189,22 @@ test('missingSession matches the missing-session text of each CLI only', () => {
   assert.ok(!missingSession(failed('You have hit your usage limit')));
   assert.ok(!missingSession(runFailure(new Error('x'), true)));
   assert.ok(!missingSession(new Error('spawn codex ENOENT')));
+});
+
+test('runBot keeps the usage of a grok turn that did not end', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'cli-test-'));
+  const path = process.env.PATH;
+  t.after(async () => {
+    process.env.PATH = path;
+    await rm(dir, { recursive: true, force: true });
+  });
+  const out = JSON.stringify({ text: 'x', stopReason: 'cancelled', usage: { input_tokens: 5, output_tokens: 2 } });
+  await writeFile(join(dir, 'grok'), `#!/bin/sh\necho '${out}'\n`);
+  await chmod(join(dir, 'grok'), 0o755);
+  process.env.PATH = `${dir}${delimiter}${path}`;
+  await assert.rejects(runBot('grok', { prompt: 'hi', cwd: dir, access: 'read-only' }), (err) => {
+    assert.match(err.message, /cancelled/);
+    assert.deepEqual(err.usage, { input: 5, cached: 0, output: 2, costUsd: null });
+    return true;
+  });
 });

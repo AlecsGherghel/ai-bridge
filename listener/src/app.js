@@ -135,6 +135,10 @@ async function replyJob(bot, threadTs, triggerTs) {
     let run;
     try {
       run = await runReply(bot, threadTs, project, messages, stored);
+    } catch (err) {
+      const seconds = Math.round((Date.now() - started) / 1000);
+      await recordUsage({ bot, project: project.name, thread: threadTs, hop: hops, seconds }, err.usage);
+      throw err;
     } finally {
       if (working?.ts) {
         await clients[bot].chat

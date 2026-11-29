@@ -91,6 +91,7 @@ The first prompt of each session holds a short Slack format guide. The bot write
 
 ## Open items for the trial
 - Check that a message from the `Codex` or `Grok` app reaches the `Claude` app as a `message` event. The first live run shows it.
-- Grok in plan mode can end its turn with a plan question. If replies look wrong, change the Grok read-only flags.
+- Grok read-only runs use `--always-approve --sandbox read-only` and deny rules for `git push` and `gh` writes. The deny list does not cover every outbound command.
+- `gh` has no token inside the Grok read-only sandbox, because the sandbox blocks the keychain. Grok cannot read a pull request with `gh` until a token reaches it another way.
 - Measure the effect of the lean Claude flags on token use.
 - Check the usage pages of the three plans after the first discussion.
